@@ -84,15 +84,32 @@ const SECRET_PARAM = "joshua";
 const UNLOCK_STORAGE_KEY = "anniv_unlocked";
 
 function useUnlock() {
-  const [state, setState] = useState({ unlocked: false, promptOpen: false, ready: false });
+  // `permanent` = the real anniversary has passed, so it's unlocked for good.
+  // `unlocked` without `permanent` = you're just previewing early via the
+  // secret link + passcode — that kind of unlock can be exited/reset.
+  const [state, setState] = useState({ unlocked: false, promptOpen: false, ready: false, permanent: false });
 
   useEffect(() => {
-    // once the very first anniversary has actually happened, the surprise
-    // is over — unlock permanently for everyone, every year after that.
     const now = new Date();
     const firstAnniversary = new Date(START_YEAR + 1, 7, 1, 0, 0, 0);
+
     if (now >= firstAnniversary) {
-      setState({ unlocked: true, promptOpen: false, ready: true });
+      setState({ unlocked: true, promptOpen: false, ready: true, permanent: true });
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+
+    // visiting ?joshua=exit clears any early-access unlock and drops you
+    // straight back to the locked view you set up earlier.
+    if (params.get(SECRET_PARAM) === "exit") {
+      try {
+        window.localStorage.removeItem(UNLOCK_STORAGE_KEY);
+      } catch (e) {}
+      const url = new URL(window.location.href);
+      url.searchParams.delete(SECRET_PARAM);
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      setState({ unlocked: false, promptOpen: false, ready: true, permanent: false });
       return;
     }
 
@@ -104,18 +121,15 @@ function useUnlock() {
     }
 
     let promptOpen = false;
-    if (!unlocked) {
-      const params = new URLSearchParams(window.location.search);
-      if (params.has(SECRET_PARAM)) {
-        promptOpen = true;
-        // scrub the param from the URL/history so it doesn't linger if shared
-        const url = new URL(window.location.href);
-        url.searchParams.delete(SECRET_PARAM);
-        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
-      }
+    if (!unlocked && params.has(SECRET_PARAM)) {
+      promptOpen = true;
+      // scrub the param from the URL/history so it doesn't linger if shared
+      const url = new URL(window.location.href);
+      url.searchParams.delete(SECRET_PARAM);
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
     }
 
-    setState({ unlocked, promptOpen, ready: true });
+    setState({ unlocked, promptOpen, ready: true, permanent: false });
   }, []);
 
   function tryUnlock(password) {
@@ -133,7 +147,18 @@ function useUnlock() {
     setState((s) => ({ ...s, promptOpen: false }));
   }
 
-  return { ...state, tryUnlock, closePrompt };
+  // manually exit preview mode and go back to the locked view (no-op once permanent)
+  function exitPreview() {
+    setState((s) => {
+      if (s.permanent) return s;
+      try {
+        window.localStorage.removeItem(UNLOCK_STORAGE_KEY);
+      } catch (e) {}
+      return { ...s, unlocked: false, promptOpen: false };
+    });
+  }
+
+  return { ...state, tryUnlock, closePrompt, exitPreview };
 }
 
 /* ---------- Passcode prompt, only ever shown via the secret link ---------- */
@@ -260,6 +285,8 @@ const REASONS = [
   "How excited you get over the smallest things.",
   "You make every ordinary day feel like an adventure.",
   "Your hugs fix basically everything.",
+  "The way you support every random idea I get, even the bad ones.",
+  "How safe and at home I feel whenever I'm with you.",
   "Simply put — you're my favorite person.",
 ];
 
@@ -814,7 +841,7 @@ function Finale() {
 }
 
 /* ---------- Navbar: surfaces past years as an archive of memories ---------- */
-function Navbar({ yearNumber }) {
+function Navbar({ yearNumber, showExitButton, onExitPreview }) {
   const [archiveOpen, setArchiveOpen] = useState(null);
   const [mounted, setMounted] = useState(false);
 
@@ -860,7 +887,7 @@ function Navbar({ yearNumber }) {
         <div className="site-nav-title">
           {YOUR_NAME} &amp; {HER_NAME}
         </div>
-        {completedYears.length > 0 && (
+        {(completedYears.length > 0 || showExitButton) && (
           <div className="site-nav-years">
             {completedYears.map((a) => (
               <button
@@ -871,6 +898,15 @@ function Navbar({ yearNumber }) {
                 Year {a.year}
               </button>
             ))}
+            {showExitButton && (
+              <button
+                className="site-nav-exit-btn"
+                onClick={onExitPreview}
+                title="Leave early-access preview and go back to the locked view"
+              >
+                Exit Preview ↩
+              </button>
+            )}
           </div>
         )}
       </nav>
@@ -883,13 +919,19 @@ function Navbar({ yearNumber }) {
 export default function Home() {
   const anniversary = useAnniversaryInfo();
   const yearNumber = anniversary?.yearNumber ?? 1;
-  const { unlocked, promptOpen, tryUnlock, closePrompt } = useUnlock();
+  const { unlocked, promptOpen, permanent, tryUnlock, closePrompt, exitPreview } = useUnlock();
 
   return (
     <>
       <HeartClipDefs />
       <HeartsCanvas />
-      {unlocked && <Navbar yearNumber={yearNumber} />}
+      {unlocked && (
+        <Navbar
+          yearNumber={yearNumber}
+          showExitButton={!permanent}
+          onExitPreview={exitPreview}
+        />
+      )}
 
       <section className="hero">
         <div className="hero-content">
